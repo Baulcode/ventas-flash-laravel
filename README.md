@@ -1,58 +1,145 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Cómo implementar ventas flash y ofertas por tiempo limitado en Laravel
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Proyecto de ejemplo en Laravel 13 para tiendas online: **campañas de ventas flash** con fecha de
+inicio y fin, **cuenta regresiva** sincronizada con el servidor, **unidades limitadas sin
+sobreventa** y **límite de compra por cliente**. Un resolutor central decide qué oferta se aplica y
+el checkout garantiza que nadie compra más unidades de las que hay ni paga un precio que no vio.
 
-## About Laravel
+Los importes se calculan con [brick/math](https://github.com/brick/math) (`BigDecimal`), sin
+`float`.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+![Ventas flash en Laravel](docs/img/portada-ventas-flash-laravel.jpg)
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Características
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+- **Campañas** con nombre, descripción, fechas de inicio y fin e interruptor para pausarlas al instante.
+- **Productos en oferta** con **precio fijo** o **% de descuento**, unidades disponibles a ese precio y **límite por cliente** opcional.
+- **Estados calculados con las fechas** (programada, activa, pausada, finalizada): no hace falta ningún cron para abrir o cerrar ofertas.
+- **Cuenta regresiva** en la portada, la ficha del producto, el carrito y el panel. Usa la hora del servidor, así que funciona aunque el visitante tenga mal la hora, y recarga la página al terminar.
+- **Sin sobreventa**: las unidades se reservan con un `UPDATE ... WHERE sold + n <= quantity` atómico, y el stock general igual.
+- **Checkout seguro**: bloqueo atómico por cliente (evita saltarse el límite con dos pestañas), transacción y **firma de precios** (si la oferta termina o se agota mientras el cliente está en el carrito, el pedido no se crea y se le avisa).
+- **Carrito inteligente**: si pides más unidades de las que entran en la oferta, el resto se cobra a precio normal y se muestra por separado.
+- **Pedidos** que guardan el precio normal, el precio cobrado y la campaña que lo dio.
+- **Resolutor de ofertas** (`App\Ofertas\ResolutorOfertas`) que resuelve todo el catálogo con tres consultas.
+- **Panel de administración**: campañas con progreso de ventas, productos en oferta y pedidos. Valida precios, stock y que un producto no esté en dos campañas que se solapan.
+- Datos de prueba con una campaña **en curso**, otra **programada** y otra **finalizada** (fechas relativas al momento del seeder).
+- 28 pruebas con PHPUnit (tiempo, límites, concurrencia y panel).
+- Interfaz en español con Blade y Bootstrap 5 por CDN (no hay que compilar nada).
 
-## Learning Laravel
+## Requisitos
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+- PHP 8.3 o superior con las extensiones `pdo_sqlite` y `mbstring`
+- Composer
+- SQLite (o MySQL/MariaDB si prefieres, cambiando `DB_CONNECTION` en `.env`)
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+## Instalación
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+1. Clona el repositorio:
+   ```bash
+   git clone https://github.com/Baulcode/ventas-flash-laravel.git
+   ```
+2. Entra en la carpeta:
+   ```bash
+   cd ventas-flash-laravel
+   ```
+3. Instala las dependencias:
+   ```bash
+   composer install
+   ```
+4. Crea el archivo de entorno:
+   ```bash
+   cp .env.example .env
+   ```
+5. Genera la clave de la aplicación:
+   ```bash
+   php artisan key:generate
+   ```
+6. Crea la base de datos SQLite (si no existe):
+   ```bash
+   touch database/database.sqlite
+   ```
+7. Ejecuta las migraciones y carga los datos de prueba:
+   ```bash
+   php artisan migrate --seed
+   ```
+8. Arranca el servidor:
+   ```bash
+   php artisan serve
+   ```
+9. Abre http://127.0.0.1:8000 en el navegador.
 
-## Agentic Development
+Usuarios de prueba (contraseña `password` en todos):
 
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+| Email | Perfil |
+|---|---|
+| `admin@ejemplo.com` | Administrador: campañas y pedidos |
+| `cliente@ejemplo.com` | Cliente |
+| `cliente2@ejemplo.com` | Otro cliente, para probar los límites por cliente |
 
-```bash
-composer require laravel/boost --dev
+> Las campañas de ejemplo se crean con fechas relativas al momento de ejecutar el seeder. Si la
+> oferta en curso ya terminó, vuelve a cargarlas con `php artisan migrate:fresh --seed`.
 
-php artisan boost:install
+La zona horaria por defecto es `America/Lima`. Cámbiala con `APP_TIMEZONE` en `.env`.
+
+## Uso
+
+### Crear una venta flash
+
+1. Entra como administrador y ve a **Campañas › Nueva campaña**.
+2. Indica el nombre y las fechas de inicio y fin.
+3. Añade los productos: tipo (precio fijo o % de descuento), valor, unidades en oferta y, si quieres, un máximo por cliente.
+4. La campaña se abre y se cierra sola a la hora indicada. Para detenerla antes, desmarca **Activa**.
+
+### Usar el resolutor en tu código
+
+```php
+use App\Ofertas\ResolutorOfertas;
+
+$oferta = app(ResolutorOfertas::class)->para($producto, $cliente);
+
+if ($oferta) {
+    $oferta->precio;                // BigDecimal: precio de oferta
+    $oferta->lista;                 // BigDecimal: precio normal
+    $oferta->porcentajeAhorro();    // "40"
+    $oferta->disponibles;           // unidades que quedan para todos
+    $oferta->restantesCliente;      // unidades que le quedan a este cliente (null = sin límite)
+    $oferta->unidadesConOferta(3);  // cuántas de 3 unidades van a precio de oferta
+    $oferta->terminaEn();           // Carbon con el fin de la campaña
+}
+
+// Todo el catálogo con tres consultas:
+$ofertas = app(ResolutorOfertas::class)->paraProductos($productos, $cliente);
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+### Mostrar una cuenta regresiva
 
-## Contributing
+```blade
+<x-cuenta-regresiva :hasta="$campana->ends_at" al-terminar="¡Oferta finalizada!" />
+```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+### Reservar unidades sin sobreventa
 
-## Code of Conduct
+```php
+if (! $item->reservar(2)) {
+    // otro cliente se llevó las últimas unidades
+}
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+### Pruebas
 
-## Security Vulnerabilities
+```bash
+php artisan test
+```
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+## Artículos relacionados
 
-## License
+| Artículo | Enlace |
+|---|---|
+| Cómo implementar precios especiales por cliente en Laravel | https://www.baulphp.com/download/precios-especiales-por-cliente-laravel/ |
+| Cómo implementar un checkout de una sola página en Laravel 12 | https://www.baulphp.com/blog/checkout-una-sola-pagina-laravel-12/ |
+| Cómo integrar Yape y Plin en tu tienda Laravel | https://www.baulphp.com/blog/integrar-yape-plin-tienda-laravel/ |
+| Laravel vs Shopify vs WooCommerce: ¿cuál elegir para tu ecommerce? | https://www.baulphp.com/blog/laravel-vs-shopify-vs-woocommerce/ |
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+## Licencia
+
+Proyecto de código abierto bajo la licencia [MIT](https://opensource.org/licenses/MIT).
